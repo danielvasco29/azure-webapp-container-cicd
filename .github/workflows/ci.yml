@@ -1,0 +1,51 @@
+name: ci
+
+# Validação de toda mudança: não precisa de credenciais do Azure.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  bicep:
+    name: Bicep (build e lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instala o Bicep
+        run: az bicep install && az bicep version
+
+      - name: Build e lint
+        run: |
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep build-params --file infra/main.bicepparam --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+
+  container:
+    name: Contêiner (build e smoke test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build da imagem
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t app:ci app/
+
+      - name: Sobe o contêiner e testa /health
+        run: |
+          docker run -d --name app -p 8000:8000 app:ci
+          for _ in $(seq 1 15); do
+            if curl -fsS http://localhost:8000/health; then
+              echo
+              curl -fsS http://localhost:8000/health | grep -q '"${{ github.sha }}"' \
+                && echo "Versão confere com o commit." && exit 0
+              echo "Versão não confere." && exit 1
+            fi
+            sleep 2
+          done
+          echo "A aplicação não respondeu."
+          docker logs app
+          exit 1
